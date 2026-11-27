@@ -3,9 +3,9 @@ import {
   computeStatus,
   effectiveStatus,
   inferFromTrigger,
-  ntfyMessage,
   osloDate,
   planAlerts,
+  pushoverMessage,
   readAlertConfig,
   pendingCommand,
   readConfig,
@@ -251,16 +251,17 @@ export class GarageState {
   }
 
   async notify(msg, acfg, now) {
-    const body = ntfyMessage(msg, acfg, now);
+    const body = pushoverMessage(msg, acfg, now);
     if (!body) return;
     let result = "ok";
     try {
-      const headers = { "Content-Type": "application/json", "User-Agent": "garasjeport-worker/1.0" };
-      if (acfg.ntfyToken) headers.Authorization = `Bearer ${acfg.ntfyToken}`;
-      const res = await fetch(acfg.ntfyUrl, {
-        method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+      const res = await fetch(acfg.pushoverUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "garasjeport-worker/1.0" },
+        body: new URLSearchParams(body).toString(),
+        signal: AbortSignal.timeout(10_000),
       });
-      if (!res.ok) result = `HTTP ${res.status}`;
+      if (!res.ok) result = `HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`;
     } catch (err) {
       result = String(err);
     }

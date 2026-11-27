@@ -406,35 +406,49 @@ test("downlink webhook: secret required, events logged and exposed", async () =>
   assert.deepEqual(history.map((h) => `${h.type}:${h.event}`), ["downlink:failed", "downlink:queued"]);
 });
 
-test("ntfy: åpen port varsles via alarmen, pause fra varselet virker, og lukket gir melding", async () => {
-  env.NTFY_TOPIC = "garasje-test";
+test("Pushover: åpen port varsles via alarmen, pausesiden virker, og lukket gir melding", async () => {
+  env.PUSHOVER_TOKEN = "app-tok";
+  env.PUSHOVER_USER = "user-key";
   env.ALERT_ACTION_KEY = "pause-key";
   env.WORKER_URL = W;
   env.APP_URL = "https://dag.github.io/garasjeport/";
-  const ntfy = () => downlinkCalls.filter((c) => c.url === "https://ntfy.sh").map((c) => JSON.parse(c.init.body));
+  const sent = () => downlinkCalls
+    .filter((c) => c.url === "https://api.pushover.net/1/messages.json")
+    .map((c) => Object.fromEntries(new URLSearchParams(c.init.body)));
 
   const t = Date.now();
   await worker.fetch(uplinkRequest(statusPacket("H", "L"), { receivedAt: new Date(t).toISOString() }), env);
   const storage = env.GARAGE_DO.storage;
   assert.ok(Math.abs(storage.alarm - (t + 15 * 60_000)) < 1000);
-  assert.equal(ntfy().length, 0);
+  assert.equal(sent().length, 0);
 
-  // Alarmen går 15 min senere. Hent instansen via en status-forespørsel og kall alarm() med falsk klokke.
   const realNow = Date.now;
   Date.now = () => t + 16 * 60_000;
   try {
-    let s = await (await worker.fetch(api("/api/status"), env)).json();
-    assert.equal(s.status, "open");
     const instance = await getInstance();
     await instance.alarm();
-    assert.equal(ntfy().length, 1);
-    assert.equal(ntfy()[0].title, "Garasjeporten står åpen");
+    assert.equal(sent().length, 1);
+    assert.equal(sent()[0].title, "Garasjeporten står åpen");
+    assert.equal(sent()[0].user, "user-key");
+    assert.equal(sent()[0].url, `${W}/alert/snooze?key=pause-key`);
 
-    // Pause fra varselknappen: feil nøkkel avvises, riktig nøkkel virker
-    const bad = await worker.fetch(new Request(`${W}/alert/snooze`, { method: "POST", headers: { Authorization: "Bearer app-token" } }), env);
-    assert.equal(bad.status, 401);
-    const ok = await worker.fetch(new Request(`${W}/alert/snooze`, { method: "POST", headers: { Authorization: "Bearer pause-key" } }), env);
+    // Pausesiden: GET viser bare knappen og pauser ikke
+    const page = await worker.fetch(new Request(`${W}/alert/snooze?key=pause-key`), env);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Pause varsler/);
+    let s = await (await worker.fetch(api("/api/status"), env)).json();
+    assert.equal(s.alertsSnoozed, false);
+
+    // Feil nøkkel avvises
+    const badGet = await worker.fetch(new Request(`${W}/alert/snooze?key=app-token`), env);
+    assert.equal(badGet.status, 401);
+    const badPost = await worker.fetch(snoozePost("feil"), env);
+    assert.equal(badPost.status, 401);
+
+    // Knappen (POST) pauser
+    const ok = await worker.fetch(snoozePost("pause-key"), env);
     assert.equal(ok.status, 200);
+    assert.match(await ok.text(), /Varsler pauset/);
     s = await (await worker.fetch(api("/api/status"), env)).json();
     assert.equal(s.alertsSnoozed, true);
 
@@ -442,24 +456,33 @@ test("ntfy: åpen port varsles via alarmen, pause fra varselet virker, og lukket
     Date.now = () => t + 80 * 60_000;
     await worker.fetch(uplinkRequest(statusPacket("H", "L"), { receivedAt: new Date(t + 80 * 60_000).toISOString() }), env);
     await instance.alarm();
-    assert.equal(ntfy().length, 1);
+    assert.equal(sent().length, 1);
 
     // Lukket: «lukket»-melding, pausen nullstilles
     await worker.fetch(uplinkRequest(statusPacket("L", "H"), { receivedAt: new Date(t + 81 * 60_000).toISOString() }), env);
-    assert.equal(ntfy().length, 2);
-    assert.equal(ntfy()[1].title, "Garasjeporten er lukket");
+    assert.equal(sent().length, 2);
+    assert.equal(sent()[1].title, "Garasjeporten er lukket");
     s = await (await worker.fetch(api("/api/status"), env)).json();
     assert.equal(s.alertsSnoozed, false);
 
-    // Pause fra appen når porten er lukket gir 409
+    // Pause når porten er lukket: 409 fra appen, «Porten er lukket» på pausesiden
     const res = await worker.fetch(api("/api/alerts", { method: "POST", body: { action: "snooze" } }), env);
     assert.equal(res.status, 409);
+    const closedPage = await worker.fetch(snoozePost("pause-key"), env);
+    assert.match(await closedPage.text(), /Porten er lukket/);
   } finally {
     Date.now = realNow;
   }
 
+  function snoozePost(key) {
+    return new Request(`${W}/alert/snooze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ key }).toString(),
+    });
+  }
+
   async function getInstance() {
-    // fakeNamespace oppretter én instans; GarageState.prototype brukes via en liten omvei
     let captured;
     const orig = GarageState.prototype.fetch;
     GarageState.prototype.fetch = function (req) { captured = this; return orig.call(this, req); };
@@ -469,7 +492,7 @@ test("ntfy: åpen port varsles via alarmen, pause fra varselet virker, og lukket
   }
 });
 
-test("uten NTFY_TOPIC sendes ingen varsler og ingen alarm settes", async () => {
+test("uten Pushover-nøkler sendes ingen varsler og ingen alarm settes", async () => {
   await worker.fetch(uplinkRequest(statusPacket("H", "L")), env);
   assert.equal(env.GARAGE_DO.storage.alarm, null);
   const s = await (await worker.fetch(api("/api/status"), env)).json();

@@ -204,16 +204,16 @@ export async function safeEqual(a, b) {
 }
 
 // ---------------------------------------------------------------------------
-// Varsler (ntfy) når porten står åpen, og når noden har vært stille lenge.
+// Varsler (Pushover) når porten står åpen, og når noden har vært stille lenge.
 
 export function readAlertConfig(env) {
   const minutes = (v, d) => (v === undefined || v === "" ? d : Number(v)) * 60_000;
   const evening = /^(\d{1,2}):(\d{2})$/.exec(env.ALERT_EVENING ?? "22:00");
   return {
-    enabled: !!env.NTFY_TOPIC,
-    ntfyUrl: (env.NTFY_URL || "https://ntfy.sh").replace(/\/+$/, ""),
-    topic: env.NTFY_TOPIC,
-    ntfyToken: env.NTFY_TOKEN || null,
+    enabled: !!(env.PUSHOVER_TOKEN && env.PUSHOVER_USER),
+    pushoverUrl: env.PUSHOVER_URL || "https://api.pushover.net/1/messages.json",
+    pushoverToken: env.PUSHOVER_TOKEN,
+    pushoverUser: env.PUSHOVER_USER,
     actionKey: env.ALERT_ACTION_KEY || null,
     workerUrl: (env.WORKER_URL || "").replace(/\/+$/, ""),
     appUrl: env.APP_URL || "",
@@ -329,11 +329,12 @@ const STATUS_TEXT = {
   error: "Sensorfeil", unknown: "Ukjent",
 };
 
-// Lager ntfy-meldingen (JSON-publisering) for ett varsel.
-export function ntfyMessage(msg, cfg, now) {
+// Lager Pushover-meldingen for ett varsel. Prioritet: -1 stille, 0 vanlig, 1 høy (bryter stilletid).
+// Lenken i varselet går til pausesiden («Jeg er i garasjen») eller til appen.
+export function pushoverMessage(msg, cfg, now) {
   const since = msg.openSince ? `Åpen siden kl. ${osloClock(msg.openSince)} (${Math.round((now - msg.openSince) / 60_000)} min).` : "";
   const door = DOOR_TEXT[msg.status] ?? "står åpen";
-  let title, message, priority = 4, tags = ["warning"], snooze = false;
+  let title, message, priority = 0, snooze = false;
   switch (msg.kind) {
     case "open":
       title = `Garasjeporten ${door}`;
@@ -348,45 +349,56 @@ export function ntfyMessage(msg, cfg, now) {
     case "evening":
       title = `Garasjeporten ${door} i kveld`;
       message = `${since} Ingen flere varsler før den er lukket.`;
-      priority = 5;
+      priority = 1;
       break;
     case "closed":
       title = "Garasjeporten er lukket";
       message = `Den var åpen fra kl. ${osloClock(msg.openSince)}.`;
-      priority = 2;
-      tags = ["white_check_mark"];
+      priority = -1;
       break;
     case "stale":
       title = "Ingen kontakt med garasjeporten";
       message = `Siste melding fra noden kom kl. ${osloClock(msg.lastPacketAt)}.`
         + (msg.lastStatus ? ` Siste kjente status: ${STATUS_TEXT[msg.lastStatus] ?? msg.lastStatus}.` : "");
-      tags = ["satellite"];
       break;
     case "contact":
       title = "Kontakt med garasjeporten igjen";
       message = `Status: ${STATUS_TEXT[msg.status] ?? msg.status}.`;
-      priority = 2;
-      tags = ["white_check_mark"];
+      priority = -1;
       break;
     default:
       return null;
   }
-  const body = { topic: cfg.topic, title, message, priority, tags };
-  if (cfg.appUrl) body.click = cfg.appUrl;
-  const actions = [];
+  const body = { token: cfg.pushoverToken, user: cfg.pushoverUser, title, message, priority: String(priority) };
   if (snooze && cfg.workerUrl && cfg.actionKey) {
-    actions.push({
-      action: "http",
-      label: "Jeg er i garasjen",
-      url: `${cfg.workerUrl}/alert/snooze`,
-      method: "POST",
-      headers: { Authorization: `Bearer ${cfg.actionKey}` },
-      clear: true,
-    });
+    body.url = `${cfg.workerUrl}/alert/snooze?key=${encodeURIComponent(cfg.actionKey)}`;
+    body.url_title = "Jeg er i garasjen";
+  } else if (cfg.appUrl) {
+    body.url = cfg.appUrl;
+    body.url_title = "Åpne appen";
   }
-  if (cfg.appUrl && msg.kind !== "closed" && msg.kind !== "contact") {
-    actions.push({ action: "view", label: "Åpne appen", url: cfg.appUrl });
-  }
-  if (actions.length) body.actions = actions;
   return body;
+}
+
+// Pausesiden som lenken i varselet åpner. GET viser bare en knapp (forhåndsvisning av
+// lenker skal ikke kunne pause), knappen sender POST.
+export function snoozePage({ key, state, appUrl }) {
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const texts = {
+    ask: ["Jeg er i garasjen", "Ingen flere varsler om denne åpningen før porten er lukket. Kveldsvarselet kommer likevel."],
+    done: ["Varsler pauset", "Du får ingen flere varsler før porten er lukket, bortsett fra kveldsvarselet."],
+    closed: ["Porten er lukket", "Det er ingen varsler å pause."],
+    denied: ["Ugyldig lenke", "Lenken er feil eller utløpt."],
+  };
+  const [title, text] = texts[state];
+  const form = state === "ask"
+    ? `<form method="post"><input type="hidden" name="key" value="${esc(key)}"><button type="submit">Pause varsler</button></form>`
+    : "";
+  const app = appUrl ? `<p><a href="${esc(appUrl)}">Åpne garasjeport-appen</a></p>` : "";
+  return `<!doctype html><html lang="no"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;color:#1f2933}
+button{font:inherit;font-size:1.2rem;width:100%;padding:18px;border:0;border-radius:10px;background:#1f5fae;color:#fff;font-weight:600}
+a{color:#1f5fae}</style></head>
+<body><h1>${title}</h1><p>${text}</p>${form}${app}</body></html>`;
 }

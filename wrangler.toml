@@ -40,7 +40,7 @@ STALE_MINUTES = "30"
 PULSE_DAILY_LIMIT = "20"
 PULSE_MIN_INTERVAL_SECONDS = "15"
 
-# --- Varsler via ntfy (slås på når secret NTFY_TOPIC er satt) ---
+# --- Varsler via Pushover (slås på når PUSHOVER_TOKEN og PUSHOVER_USER er satt) ---
 # Adressen til denne Workeren og til appen. Brukes i knappene i varselet.
 WORKER_URL = "https://garasjeport.hellargata.workers.dev"
 APP_URL = "https://sebastesnorvegicus.github.io/garasjeport/"
@@ -55,4 +55,5 @@ ALERT_STALE_MINUTES = "60"
 
 # Hemmeligheter settes med «npx wrangler secret put <NAVN>», aldri her:
 #   TTN_API_KEY, WEBHOOK_SECRET, APP_TOKEN
-#   NTFY_TOPIC (langt tilfeldig emnenavn), ALERT_ACTION_KEY (nøkkel for pauseknappen i varselet)
+#   PUSHOVER_TOKEN (applikasjonens API-token), PUSHOVER_USER (din brukernøkkel),
+#   ALERT_ACTION_KEY (nøkkel i pauselenken i varselet)

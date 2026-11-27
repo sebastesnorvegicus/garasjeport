@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nextOsloTime, ntfyMessage, planAlerts, readAlertConfig } from "../src/logic.js";
+import { nextOsloTime, planAlerts, pushoverMessage, readAlertConfig, snoozePage } from "../src/logic.js";
 
 const cfg = readAlertConfig({
-  NTFY_TOPIC: "garasje-test",
+  PUSHOVER_TOKEN: "app-tok",
+  PUSHOVER_USER: "user-key",
   ALERT_ACTION_KEY: "key",
   WORKER_URL: "https://w.example/",
   APP_URL: "https://app.example/",
@@ -95,20 +96,29 @@ test("neste alarm settes til første tidspunkt noe kan skje", () => {
   assert.equal(c.nextAt, t0 + 60 * MIN); // bare stillhets-sjekken
 });
 
-test("ntfy-melding har pauseknapp med egen nøkkel og lenke til appen", () => {
-  const body = ntfyMessage({ kind: "open", status: "open", openSince: t0 }, cfg, t0 + 15 * MIN);
-  assert.equal(body.topic, "garasje-test");
+test("Pushover-melding lenker til pausesiden, og andre varsler lenker til appen", () => {
+  const body = pushoverMessage({ kind: "open", status: "open", openSince: t0 }, cfg, t0 + 15 * MIN);
+  assert.equal(body.token, "app-tok");
+  assert.equal(body.user, "user-key");
   assert.equal(body.title, "Garasjeporten står åpen");
   assert.match(body.message, /Åpen siden kl\. 12:00 \(15 min\)/);
-  assert.equal(body.click, "https://app.example/");
-  assert.deepEqual(body.actions[0], {
-    action: "http", label: "Jeg er i garasjen", url: "https://w.example/alert/snooze",
-    method: "POST", headers: { Authorization: "Bearer key" }, clear: true,
-  });
-  assert.equal(ntfyMessage({ kind: "evening", status: "open", openSince: t0 }, cfg, t0).actions.length, 1);
-  assert.equal(ntfyMessage({ kind: "closed", openSince: t0 }, cfg, t0).actions, undefined);
+  assert.equal(body.url, "https://w.example/alert/snooze?key=key");
+  assert.equal(body.url_title, "Jeg er i garasjen");
+  assert.equal(body.priority, "0");
+  const evening = pushoverMessage({ kind: "evening", status: "open", openSince: t0 }, cfg, t0);
+  assert.equal(evening.priority, "1");
+  assert.equal(evening.url, "https://app.example/");
+  assert.equal(pushoverMessage({ kind: "closed", openSince: t0 }, cfg, t0).priority, "-1");
 });
 
-test("varsler er av uten NTFY_TOPIC", () => {
+test("pausesiden viser knapp med nøkkel, og escaper verdier", () => {
+  const html = snoozePage({ key: 'a"b', state: "ask", appUrl: "https://app.example/" });
+  assert.match(html, /<form method="post">/);
+  assert.match(html, /value="a&#34;b"/);
+  assert.doesNotMatch(snoozePage({ key: "x", state: "denied" }), /<form/);
+});
+
+test("varsler er av uten Pushover-nøkler", () => {
   assert.equal(readAlertConfig({}).enabled, false);
+  assert.equal(readAlertConfig({ PUSHOVER_TOKEN: "x" }).enabled, false);
 });

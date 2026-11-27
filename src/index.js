@@ -1,4 +1,4 @@
-import { parseDownlinkEvent, parseUplink, safeEqual } from "./logic.js";
+import { parseDownlinkEvent, parseUplink, safeEqual, snoozePage } from "./logic.js";
 
 export { GarageState } from "./garage.js";
 
@@ -14,8 +14,8 @@ export default {
       if (url.pathname === "/ttn/downlink" && request.method === "POST") {
         return await handleDownlinkEvent(request, env);
       }
-      if (url.pathname === "/alert/snooze" && request.method === "POST") {
-        return await handleAlertAction(request, env);
+      if (url.pathname === "/alert/snooze") {
+        return await handleSnoozePage(request, env, url);
       }
       if (url.pathname.startsWith("/api/")) {
         return await handleApi(request, env, url.pathname);
@@ -60,13 +60,24 @@ async function handleDownlinkEvent(request, env) {
   return new Response("ok", { status: res.status });
 }
 
-// Knappen «Jeg er i garasjen» i ntfy-varselet. Egen nøkkel som bare kan pause varsler.
-async function handleAlertAction(request, env) {
-  const auth = request.headers.get("Authorization") || "";
-  const key = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  if (!(await safeEqual(key, env.ALERT_ACTION_KEY))) return new Response("Unauthorized", { status: 401 });
-  const res = await garage(env, "alerts", { action: "snooze" });
-  return json(await res.json(), res.status);
+// Pausesiden fra lenken i Pushover-varselet. Egen nøkkel (ALERT_ACTION_KEY) som bare kan pause varsler.
+async function handleSnoozePage(request, env, url) {
+  const html = (state, key = "", status = 200) => new Response(snoozePage({ key, state, appUrl: env.APP_URL }), {
+    status,
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+  });
+  if (request.method === "GET") {
+    const key = url.searchParams.get("key") || "";
+    return (await safeEqual(key, env.ALERT_ACTION_KEY)) ? html("ask", key) : html("denied", "", 401);
+  }
+  if (request.method === "POST") {
+    const form = await request.formData().catch(() => null);
+    const key = form?.get("key") || "";
+    if (!(await safeEqual(key, env.ALERT_ACTION_KEY))) return html("denied", "", 401);
+    const res = await garage(env, "alerts", { action: "snooze" });
+    return res.ok ? html("done") : html("closed", "", 409);
+  }
+  return new Response("Method not allowed", { status: 405 });
 }
 
 async function handleApi(request, env, path) {

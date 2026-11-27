@@ -245,45 +245,45 @@ Får du feilen `SQLITE_CANTOPEN`, ligger prosjektmappen for dypt for Windows. Kj
 npx wrangler dev --persist-to C:\temp\garasjeport-dev
 ```
 
-## Varsel når porten står åpen (ntfy)
+## Varsel når porten står åpen (Pushover)
 
-Workeren sender push-varsel til mobilen via [ntfy](https://ntfy.sh) når porten ikke er lukket. Det styres av en alarm i Durable Object-en, så ingenting kjører når porten er lukket.
+Workeren sender push-varsel til mobilen via [Pushover](https://pushover.net) når porten ikke er lukket. Det styres av en alarm i Durable Object-en, så ingenting kjører når porten er lukket.
 
 **Slik oppfører varslene seg for én åpning:**
 - Etter **15 min** kommer ett varsel. Halvåpen port og sensorfeil teller også som «ikke lukket».
 - Etter **60 min til** kommer én påminnelse. Så blir det stille.
-- Trykker du **«Jeg er i garasjen»** (i varselet eller i appen), kommer ingen av disse før porten er lukket. Neste åpning starter på nytt.
-- Kl. **22:00** kommer ett siste kveldsvarsel hvis porten fortsatt ikke er lukket, også når varsler er pauset.
-- Når porten lukkes etter at du har fått varsel, kommer «Garasjeporten er lukket».
-- Har noden vært stille i **60 min**, kommer «Ingen kontakt med garasjeporten», og en melding når kontakten er tilbake.
+- Trykker du **«Jeg er i garasjen»** (lenken i varselet, eller knappen i appen), kommer ingen av disse før porten er lukket. Neste åpning starter på nytt.
+- Kl. **22:00** kommer ett siste kveldsvarsel med høy prioritet hvis porten fortsatt ikke er lukket, også når varsler er pauset.
+- Når porten lukkes etter at du har fått varsel, kommer «Garasjeporten er lukket» (stille).
+- Har noden vært stille i **60 min**, kommer «Ingen kontakt med garasjeporten», og en stille melding når kontakten er tilbake.
 
 Tidene endres under `[vars]` i `wrangler.toml` (`ALERT_*`).
 
+Lenken «Jeg er i garasjen» i varselet åpner en liten side fra Workeren med knappen **Pause varsler**. Lenken inneholder ALERT_ACTION_KEY, som bare kan pause varsler. Den kan ikke åpne eller lukke porten.
+
 ### Oppsett av varsler
 
-1. Installer appen **ntfy** av Philipp Heckel fra App Store eller Google Play.
-2. Lag to nye tilfeldige strenger med kommandoen fra trinn 6 (kjør den to ganger).
-3. Bruk den første som **emnenavn**. Den bestemmer hvem som kan lese varslene, så den må være lang og hemmelig:
+1. Installer **Pushover** fra App Store eller Google Play, og lag en konto. (Gratis i 30 dager, deretter et engangskjøp per plattform.)
+2. Logg inn på <https://pushover.net>. Øverst til høyre står **Your User Key**. Kopier den.
+3. Nederst på samme side: **Create an Application/API Token**. Navn `Garasjeport`, type *Application*. Kryss av for vilkårene og trykk *Create Application*. Kopier **API Token/Key**.
+4. Legg dem inn i Workeren:
    ```powershell
-   npx wrangler secret put NTFY_TOPIC
+   npx wrangler secret put PUSHOVER_USER
    ```
-4. Bruk den andre som **nøkkel for pauseknappen** i varselet (den kan bare pause varsler, ikke styre porten):
+   ```powershell
+   npx wrangler secret put PUSHOVER_TOKEN
+   ```
+5. Lag en tilfeldig streng med kommandoen fra trinn 6, og bruk den som nøkkel i pauselenken:
    ```powershell
    npx wrangler secret put ALERT_ACTION_KEY
    ```
-5. Sjekk at `WORKER_URL` og `APP_URL` i `wrangler.toml` stemmer, og publiser:
+6. Sjekk at `WORKER_URL` og `APP_URL` i `wrangler.toml` stemmer, og publiser:
    ```powershell
    npx wrangler deploy
    ```
-6. I ntfy-appen: trykk **+**, lim inn emnenavnet fra punkt 3 (server `ntfy.sh`) og abonner.
-7. Test at varsler kommer fram (bytt inn emnenavnet):
-   ```powershell
-   curl.exe -d "Test fra PC-en" https://ntfy.sh/DITT_EMNENAVN
-   ```
+7. Test at Pushover når fram: på <https://pushover.net> kan du sende en testmelding til mobilen fra nettsiden.
 
-Varslene inneholder ikke APP_TOKEN, og knappen i varselet kan ikke åpne eller lukke porten. Virker ikke «Jeg er i garasjen» direkte i varselet på iPhone, trykker du på selve varselet. Da åpnes appen, og der ligger samme knapp.
-
-Sendte varsler og pauser står i historikken i appen og i Workers Logs (`"ev":"alert"`).
+Sendte varsler og pauser står i historikken i appen og i Workers Logs (`"ev":"alert"`). Feiler sendingen, står svaret fra Pushover i historikken.
 
 ## Senere
 
