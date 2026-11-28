@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nextOsloTime, planAlerts, pushoverMessage, readAlertConfig, snoozePage } from "../src/logic.js";
+import { nextOsloTime, planAlerts, pushoverMessage, readAlertConfig, snoozePage, stillRelevant } from "../src/logic.js";
 
 const cfg = readAlertConfig({
   PUSHOVER_TOKEN: "app-tok",
@@ -140,4 +140,30 @@ test("pausesiden viser knapp med nøkkel, og escaper verdier", () => {
 test("varsler er av uten Pushover-nøkler", () => {
   assert.equal(readAlertConfig({}).enabled, false);
   assert.equal(readAlertConfig({ PUSHOVER_TOKEN: "x" }).enabled, false);
+});
+
+test("lukk og åpne mellom to sjekker: ny åpning uten gammel pause, og «lukket» for den gamle", () => {
+  let r = planAlerts({ alert: null, status: "open", lastPacketAt: t0, now: t0, cfg });
+  r = planAlerts({ alert: r.alert, status: "open", lastPacketAt: t0 + 16 * MIN, now: t0 + 16 * MIN, cfg });
+  assert.deepEqual(r.messages.map((m) => m.kind), ["open"]);
+  const paused = { ...r.alert, snoozedAt: t0 + 17 * MIN };
+  // Porten ble lukket ved 20 min og åpnet igjen; sjekken ser bare at den står åpen
+  const now = t0 + 21 * MIN;
+  const after = planAlerts({ alert: paused, status: "open", lastPacketAt: now, now, cfg, closedAt: t0 + 20 * MIN });
+  assert.deepEqual(after.messages.map((m) => m.kind), ["closed"]);
+  assert.equal(after.alert.openSince, now);
+  assert.equal(after.alert.snoozedAt, undefined);
+  assert.equal(after.alert.firstAt, undefined);
+});
+
+test("varsler som venter på nytt forsøk, kastes når de ikke lenger stemmer", () => {
+  const open = { kind: "open", openSince: t0 };
+  assert.equal(stillRelevant(open, { openSince: t0 }, "open"), true);
+  assert.equal(stillRelevant(open, { openSince: t0, snoozedAt: t0 + 1 }, "open"), false);
+  assert.equal(stillRelevant(open, {}, "closed"), false);
+  assert.equal(stillRelevant(open, { openSince: t0 + 5 * MIN }, "open"), false); // ny åpning
+  const evening = { kind: "evening", openSince: t0 };
+  assert.equal(stillRelevant(evening, { openSince: t0, snoozedAt: t0 + 1 }, "open"), true);
+  assert.equal(stillRelevant({ kind: "stale" }, {}, "open"), false);
+  assert.equal(stillRelevant({ kind: "closed", openSince: t0 }, {}, "closed"), true);
 });

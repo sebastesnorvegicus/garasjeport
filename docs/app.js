@@ -180,12 +180,12 @@
     $("downlinks").textContent = String(s.downlinksToday);
 
     // Varsler: pauseknapp når porten ikke er lukket.
-    const showAlerts = s.alertsEnabled && !!s.openSince && s.status !== "closed";
+    const showAlerts = s.alertsEnabled && ["open", "moving", "opening", "closing", "error"].includes(s.status);
     $("alerts-box").hidden = !showAlerts;
     if (showAlerts) {
       $("alerts-text").textContent = s.alertsSnoozed
         ? "Varsler er pauset til porten lukkes."
-        : `Åpen siden ${clock(s.openSince)}. Varsel etter en stund.`;
+        : s.openSince ? `Åpen siden ${clock(s.openSince)}. Varsel etter en stund.` : "Varsel etter en stund.";
       $("alerts-btn").textContent = s.alertsSnoozed ? "Slå på igjen" : "Jeg er i garasjen";
       $("alerts-btn").dataset.action = s.alertsSnoozed ? "resume" : "snooze";
       $("alerts-btn").disabled = busy;

@@ -253,7 +253,7 @@ Workeren sender push-varsel til mobilen via [Pushover](https://pushover.net) nå
 - Etter **15 min** kommer ett varsel. Halvåpen port og sensorfeil teller også som «ikke lukket».
 - Etter **60 min til** kommer én påminnelse. Så blir det stille.
 - Trykker du **«Jeg er i garasjen»** (lenken i varselet, eller knappen i appen), kommer ingen av disse før porten er lukket. Neste åpning starter på nytt.
-- Kl. **22:00** kommer ett siste kveldsvarsel med høy prioritet hvis porten fortsatt ikke er lukket, også når varsler er pauset.
+- Kl. **22:00** kommer ett siste kveldsvarsel med høy prioritet hvis porten fortsatt ikke er lukket, også når varsler er pauset. Er porten åpnet mindre enn 15 min før, kommer kveldsvarselet først når den har stått åpen i 15 min (åpner du kl. 21:55, kommer det kl. 22:10, og ikke i det hele tatt hvis du lukker før det).
 - Når porten lukkes etter at du har fått varsel, kommer «Garasjeporten er lukket» (stille).
 - Har noden vært stille i **60 min**, kommer «Ingen kontakt med garasjeporten», og en stille melding når kontakten er tilbake.
 

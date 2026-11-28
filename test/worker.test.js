@@ -546,3 +546,48 @@ test("Pushover-feil: varselet prøves igjen etter 2 min til det går gjennom", a
     Date.now = realNow;
   }
 });
+
+test("knappen og nedtellingen starter når appen spør, hvis porten allerede står åpen", async () => {
+  // Porten åpnes mens varsler er av, så slås de på (som etter en publisering)
+  await worker.fetch(uplinkRequest(statusPacket("H", "L")), env);
+  env.PUSHOVER_TOKEN = "app-tok";
+  env.PUSHOVER_USER = "user-key";
+  const s = await (await worker.fetch(api("/api/status"), env)).json();
+  assert.equal(s.alertsEnabled, true);
+  assert.ok(s.openSince);
+  assert.ok(env.GARAGE_DO.storage.alarm > Date.now() + 14 * 60_000);
+});
+
+test("gammel trigger uten fersk statuspakke gir ikke åpen-varsel når noden er stille", async () => {
+  env.PUSHOVER_TOKEN = "app-tok";
+  env.PUSHOVER_USER = "user-key";
+  env.ALERT_EVENING = "";
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === "https://api.pushover.net/1/messages.json") sent.push(Object.fromEntries(new URLSearchParams(init.body)));
+    return new Response("{}", { status: 200 });
+  };
+  const t = Date.now();
+  await worker.fetch(uplinkRequest(statusPacket("L", "H"), { receivedAt: new Date(t).toISOString() }), env); // lukket
+  // Trigger fra lukket-bryteren (porten åpner), men statuspakken etterpå kommer aldri
+  await worker.fetch(uplinkRequest({ Work_mode: "Exit mode", DI1_status: "True", DI2_status: "False" },
+    { receivedAt: new Date(t + 1000).toISOString() }), env);
+
+  let captured;
+  const orig = GarageState.prototype.fetch;
+  GarageState.prototype.fetch = function (req) { captured = this; return orig.call(this, req); };
+  await worker.fetch(api("/api/status"), env);
+  GarageState.prototype.fetch = orig;
+
+  const realNow = Date.now;
+  try {
+    Date.now = () => t + 40 * 60_000; // over STALE_MINUTES (30)
+    await captured.alarm();
+    assert.deepEqual(sent.map((m) => m.title), []);
+    Date.now = () => t + 61 * 60_000;
+    await captured.alarm();
+    assert.deepEqual(sent.map((m) => m.title), ["Ingen kontakt med garasjeporten"]);
+  } finally {
+    Date.now = realNow;
+  }
+});
