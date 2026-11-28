@@ -6,6 +6,8 @@ import {
   NOT_CLOSED,
   osloDate,
   planAlerts,
+  stillRelevant,
+  STATUS,
   pushoverMessage,
   readAlertConfig,
   pendingCommand,
@@ -90,6 +92,7 @@ export class GarageState {
     const nextStatus = effectiveStatus(next, inferred, lastCommand, cfg, at).status;
     const logged = (await this.storage.get("loggedStatus"))
       ?? (prev ? computeStatus(prev, cfg, Date.parse(prev.statusAt)) : null);
+    if (nextStatus === STATUS.CLOSED) await this.storage.put("closedAt", Date.now());
     if (logged !== nextStatus) {
       await this.appendHistory({ t: up.receivedAt, type: "status", status: nextStatus, di1: up.di1, di2: up.di2 });
       await this.storage.put("loggedStatus", nextStatus);
@@ -111,6 +114,7 @@ export class GarageState {
       result = inferFromTrigger(triggerSensor(up.raw), before, cfg);
       if (result) await this.storage.put("inferred", { status: result, at: up.receivedAt });
       else await this.storage.delete("inferred");
+      if (result === STATUS.CLOSED) await this.storage.put("closedAt", Date.now());
     }
 
     // Logged for timing analysis. The app hides these entries.
@@ -139,6 +143,14 @@ export class GarageState {
       await this.load(["state", "lastTrigger", "lastCommand", "inferred", "lastDownlink", "alert"]);
     const counters = await this.counters(now);
     const eff = effectiveStatus(state, inferred, lastCommand, cfg, now);
+    let currentAlert = alert;
+    // Står porten åpen uten at varslene vet om det (f.eks. rett etter publisering eller etter
+    // at varsler ble slått på), startes nedtellingen nå i stedet for ved neste melding fra noden.
+    const acfg = readAlertConfig(this.env);
+    if (acfg.enabled && !alert?.openSince && NOT_CLOSED.includes(eff.status)) {
+      await this.runAlerts();
+      currentAlert = await this.storage.get("alert");
+    }
     return {
       status: eff.status,
       // false while the status comes from a trigger and the status packet has not arrived yet
@@ -157,9 +169,9 @@ export class GarageState {
       downlinksToday: counters.downlinks,
       pulsesToday: counters.pulses,
       pulseLimit: cfg.pulseLimit,
-      alertsEnabled: readAlertConfig(this.env).enabled,
-      alertsSnoozed: !!alert?.snoozedAt,
-      openSince: alert?.openSince ? new Date(alert.openSince).toISOString() : null,
+      alertsEnabled: acfg.enabled,
+      alertsSnoozed: !!currentAlert?.snoozedAt,
+      openSince: currentAlert?.openSince ? new Date(currentAlert.openSince).toISOString() : null,
       serverTime: new Date(now).toISOString(),
     };
   }
@@ -252,18 +264,21 @@ export class GarageState {
     if (!acfg.enabled) return null;
     const now = Date.now();
     const cfg = readConfig(this.env);
-    const { state, inferred, lastCommand, lastTrigger, alert } =
-      await this.load(["state", "inferred", "lastCommand", "lastTrigger", "alert"]);
-    const status = effectiveStatus(state, inferred, lastCommand, cfg, now).status;
+    const { state, inferred, lastCommand, lastTrigger, alert, closedAt } =
+      await this.load(["state", "inferred", "lastCommand", "lastTrigger", "alert", "closedAt"]);
     const packets = [state?.statusAt, lastTrigger?.receivedAt].filter(Boolean).map(Date.parse);
     const lastPacketAt = packets.length ? Math.max(...packets) : null;
+    // Uten fersk melding fra noden vet vi ikke hvordan porten står, selv om en gammel
+    // trigger-pakke fortsatt sier noe annet. Da varsles det om stillhet, ikke om åpen port.
+    const fresh = lastPacketAt != null && now - lastPacketAt <= cfg.staleMs;
+    const status = fresh ? effectiveStatus(state, inferred, lastCommand, cfg, now).status : STATUS.UNKNOWN;
 
     const current = { ...(alert ?? {}) };
     const answer = mutate ? mutate(current, status, now) : null;
-    const plan = planAlerts({ alert: current, status, lastPacketAt, now, cfg: acfg });
+    const plan = planAlerts({ alert: current, status, lastPacketAt, now, cfg: acfg, closedAt: closedAt ?? null });
 
     // Varsler som feilet tidligere og skal prøves igjen nå.
-    const retries = plan.alert.retry ?? [];
+    const retries = (plan.alert.retry ?? []).filter((r) => stillRelevant(r.msg, plan.alert, status));
     const due = retries.filter((r) => r.at <= now);
     plan.alert.retry = retries.filter((r) => r.at > now);
     const outgoing = [...plan.messages.map((msg) => ({ msg, tries: 0 })), ...due];

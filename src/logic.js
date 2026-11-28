@@ -258,7 +258,8 @@ export const NOT_CLOSED = [STATUS.OPEN, STATUS.MOVING, STATUS.OPENING, STATUS.CL
 //   - kveldsvarsel én gang ved første «evening» etter at porten ble åpnet, også om pauset
 //   - «lukket»-melding bare hvis det er sendt varsel om denne åpningen
 // I tillegg: varsel én gang når noden har vært stille i staleMs, og når kontakten er tilbake.
-export function planAlerts({ alert, status, lastPacketAt, now, cfg }) {
+// closedAt: siste gang porten ble sett lukket (ms). Fanger opp lukk + åpne som skjedde mellom to sjekker.
+export function planAlerts({ alert, status, lastPacketAt, now, cfg, closedAt = null }) {
   const a = { ...(alert ?? {}) };
   const messages = [];
   const stale = lastPacketAt == null || now - lastPacketAt >= cfg.staleMs;
@@ -273,11 +274,18 @@ export function planAlerts({ alert, status, lastPacketAt, now, cfg }) {
     delete a.staleAt;
   }
 
-  if (status === STATUS.CLOSED) {
+  const endOpening = () => {
     if (a.openSince && (a.firstAt || a.reminderAt || a.eveningAt)) {
       messages.push({ kind: "closed", openSince: a.openSince });
     }
     for (const k of ["openSince", "firstAt", "reminderAt", "eveningAt", "snoozedAt"]) delete a[k];
+  };
+  // Porten har vært lukket siden denne åpningen startet, selv om den står åpen nå:
+  // forrige åpning er over, og en ny begynner (uten pause og varsler fra den gamle).
+  if (a.openSince && closedAt != null && closedAt >= a.openSince) endOpening();
+
+  if (status === STATUS.CLOSED) {
+    endOpening();
   } else if (NOT_CLOSED.includes(status)) {
     a.openSince ??= now;
     const due = [];
@@ -404,4 +412,24 @@ export function snoozePage({ key, state, appUrl }) {
 button{font:inherit;font-size:1.2rem;width:100%;padding:18px;border:0;border-radius:10px;background:#1f5fae;color:#fff;font-weight:600}
 a{color:#1f5fae}</style></head>
 <body><h1>${title}</h1><p>${text}</p>${form}${app}</body></html>`;
+}
+
+// Varsler som venter på nytt forsøk, men som ikke lenger stemmer, kastes:
+// «står åpen»/påminnelse når porten er lukket, pauset eller åpnet på nytt; kveldsvarsel
+// når porten er lukket; «ingen kontakt» når kontakten er tilbake, og omvendt.
+export function stillRelevant(msg, alert, status) {
+  const sameOpening = !!alert.openSince && msg.openSince === alert.openSince && NOT_CLOSED.includes(status);
+  switch (msg.kind) {
+    case "open":
+    case "reminder":
+      return sameOpening && !alert.snoozedAt;
+    case "evening":
+      return sameOpening;
+    case "stale":
+      return !!alert.staleAt;
+    case "contact":
+      return !alert.staleAt;
+    default:
+      return true;
+  }
 }
