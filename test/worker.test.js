@@ -33,6 +33,13 @@ function fakeStorage() {
     async delete(key) {
       return map.delete(key);
     },
+    alarm: null,
+    async setAlarm(t) {
+      this.alarm = t;
+    },
+    async deleteAlarm() {
+      this.alarm = null;
+    },
   };
 }
 
@@ -397,4 +404,145 @@ test("downlink webhook: secret required, events logged and exposed", async () =>
   assert.deepEqual([s.lastDownlink.event, s.lastDownlink.error], ["failed", "pkg/gs:too_late"]);
   const { history } = await (await worker.fetch(api("/api/history"), env)).json();
   assert.deepEqual(history.map((h) => `${h.type}:${h.event}`), ["downlink:failed", "downlink:queued"]);
+});
+
+test("Pushover: åpen port varsles via alarmen, pausesiden virker, og lukket gir melding", async () => {
+  env.PUSHOVER_TOKEN = "app-tok";
+  env.PUSHOVER_USER = "user-key";
+  env.ALERT_ACTION_KEY = "pause-key";
+  env.WORKER_URL = W;
+  env.APP_URL = "https://dag.github.io/garasjeport/";
+  env.ALERT_EVENING = ""; // kveldsvarselet testes i alerts.test.js; her ville klokka avgjort utfallet
+  const sent = () => downlinkCalls
+    .filter((c) => c.url === "https://api.pushover.net/1/messages.json")
+    .map((c) => Object.fromEntries(new URLSearchParams(c.init.body)));
+
+  const t = Date.now();
+  await worker.fetch(uplinkRequest(statusPacket("H", "L"), { receivedAt: new Date(t).toISOString() }), env);
+  const storage = env.GARAGE_DO.storage;
+  assert.ok(Math.abs(storage.alarm - (t + 15 * 60_000)) < 1000);
+  assert.equal(sent().length, 0);
+
+  const realNow = Date.now;
+  Date.now = () => t + 16 * 60_000;
+  try {
+    const instance = await getInstance();
+    await instance.alarm();
+    assert.equal(sent().length, 1);
+    assert.equal(sent()[0].title, "Garasjeporten står åpen");
+    assert.equal(sent()[0].user, "user-key");
+    assert.equal(sent()[0].url, `${W}/alert/snooze?key=pause-key`);
+
+    // Pausesiden: GET viser bare knappen og pauser ikke
+    const page = await worker.fetch(new Request(`${W}/alert/snooze?key=pause-key`), env);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Pause varsler/);
+    let s = await (await worker.fetch(api("/api/status"), env)).json();
+    assert.equal(s.alertsSnoozed, false);
+
+    // Feil nøkkel avvises
+    const badGet = await worker.fetch(new Request(`${W}/alert/snooze?key=app-token`), env);
+    assert.equal(badGet.status, 401);
+    const badPost = await worker.fetch(snoozePost("feil"), env);
+    assert.equal(badPost.status, 401);
+
+    // Knappen (POST) pauser
+    const ok = await worker.fetch(snoozePost("pause-key"), env);
+    assert.equal(ok.status, 200);
+    assert.match(await ok.text(), /Varsler pauset/);
+    s = await (await worker.fetch(api("/api/status"), env)).json();
+    assert.equal(s.alertsSnoozed, true);
+
+    // Påminnelsen en time senere kommer ikke
+    Date.now = () => t + 80 * 60_000;
+    await worker.fetch(uplinkRequest(statusPacket("H", "L"), { receivedAt: new Date(t + 80 * 60_000).toISOString() }), env);
+    await instance.alarm();
+    assert.equal(sent().length, 1);
+
+    // Lukket: «lukket»-melding, pausen nullstilles
+    await worker.fetch(uplinkRequest(statusPacket("L", "H"), { receivedAt: new Date(t + 81 * 60_000).toISOString() }), env);
+    assert.equal(sent().length, 2);
+    assert.equal(sent()[1].title, "Garasjeporten er lukket");
+    s = await (await worker.fetch(api("/api/status"), env)).json();
+    assert.equal(s.alertsSnoozed, false);
+
+    // Pause når porten er lukket: 409 fra appen, «Porten er lukket» på pausesiden
+    const res = await worker.fetch(api("/api/alerts", { method: "POST", body: { action: "snooze" } }), env);
+    assert.equal(res.status, 409);
+    const closedPage = await worker.fetch(snoozePost("pause-key"), env);
+    assert.match(await closedPage.text(), /Porten er lukket/);
+  } finally {
+    Date.now = realNow;
+  }
+
+  function snoozePost(key) {
+    return new Request(`${W}/alert/snooze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ key }).toString(),
+    });
+  }
+
+  async function getInstance() {
+    let captured;
+    const orig = GarageState.prototype.fetch;
+    GarageState.prototype.fetch = function (req) { captured = this; return orig.call(this, req); };
+    await worker.fetch(api("/api/status"), env);
+    GarageState.prototype.fetch = orig;
+    return captured;
+  }
+});
+
+test("uten Pushover-nøkler sendes ingen varsler og ingen alarm settes", async () => {
+  await worker.fetch(uplinkRequest(statusPacket("H", "L")), env);
+  assert.equal(env.GARAGE_DO.storage.alarm, null);
+  const s = await (await worker.fetch(api("/api/status"), env)).json();
+  assert.equal(s.alertsEnabled, false);
+});
+
+test("Pushover-feil: varselet prøves igjen etter 2 min til det går gjennom", async () => {
+  env.PUSHOVER_TOKEN = "app-tok";
+  env.PUSHOVER_USER = "user-key";
+  env.ALERT_EVENING = "";
+  let pushoverUp = false;
+  const attempts = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === "https://api.pushover.net/1/messages.json") {
+      attempts.push(Date.now());
+      return new Response("{}", { status: pushoverUp ? 200 : 503 });
+    }
+    return new Response("{}", { status: 200 });
+  };
+  const t = Date.now();
+  await worker.fetch(uplinkRequest(statusPacket("H", "L"), { receivedAt: new Date(t).toISOString() }), env);
+  const storage = env.GARAGE_DO.storage;
+
+  let captured;
+  const orig = GarageState.prototype.fetch;
+  GarageState.prototype.fetch = function (req) { captured = this; return orig.call(this, req); };
+  await worker.fetch(api("/api/status"), env);
+  GarageState.prototype.fetch = orig;
+
+  const realNow = Date.now;
+  try {
+    Date.now = () => t + 16 * 60_000;
+    await captured.alarm();
+    assert.equal(attempts.length, 1);
+    assert.equal(storage.alarm, t + 18 * 60_000); // nytt forsøk om 2 min
+
+    Date.now = () => t + 18 * 60_000;
+    await captured.alarm();
+    assert.equal(attempts.length, 2);
+
+    pushoverUp = true;
+    Date.now = () => t + 20 * 60_000;
+    await captured.alarm();
+    assert.equal(attempts.length, 3);
+    const alert = await storage.get("alert");
+    assert.deepEqual(alert.retry, []);
+    // Neste alarm er stillhets-sjekken (ingen nye pakker siden t), før påminnelsen ved t+76
+    assert.equal(storage.alarm, t + 60 * 60_000);
+  } finally {
+    Date.now = realNow;
+  }
 });

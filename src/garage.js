@@ -3,7 +3,11 @@ import {
   computeStatus,
   effectiveStatus,
   inferFromTrigger,
+  NOT_CLOSED,
   osloDate,
+  planAlerts,
+  pushoverMessage,
+  readAlertConfig,
   pendingCommand,
   readConfig,
   unansweredCommand,
@@ -11,6 +15,9 @@ import {
 } from "./logic.js";
 
 const HISTORY_MAX = 300;
+// Et varsel som Pushover ikke tok imot, prøves inntil 3 ganger med 2 minutters mellomrom.
+const ALERT_MAX_TRIES = 3;
+const ALERT_RETRY_MS = 2 * 60_000;
 const KV_KEYS = ["state", "lastTrigger", "lastCommand", "history"];
 
 // One instance (idFromName("garage")) holds all state. A Durable Object handles
@@ -51,6 +58,7 @@ export class GarageState {
     if (op === "history") return reply({ history: (await this.storage.get("history")) ?? [] });
     if (op === "command") return this.command(args.action, now);
     if (op === "downlink") return this.downlink(args.ev);
+    if (op === "alerts") return this.alerts(args.action);
     return reply({ error: "Ukjent operasjon." }, 400);
   }
 
@@ -86,6 +94,7 @@ export class GarageState {
       await this.appendHistory({ t: up.receivedAt, type: "status", status: nextStatus, di1: up.di1, di2: up.di2 });
       await this.storage.put("loggedStatus", nextStatus);
     }
+    await this.runAlerts();
     return reply({ result: "ok" });
   }
 
@@ -115,6 +124,7 @@ export class GarageState {
       snr: up.snr,
       ...up.raw,
     });
+    await this.runAlerts();
     return reply({ result: "ok" });
   }
 
@@ -125,8 +135,8 @@ export class GarageState {
 
   async status(now) {
     const cfg = readConfig(this.env);
-    const { state, lastTrigger, lastCommand, inferred, lastDownlink } =
-      await this.load(["state", "lastTrigger", "lastCommand", "inferred", "lastDownlink"]);
+    const { state, lastTrigger, lastCommand, inferred, lastDownlink, alert } =
+      await this.load(["state", "lastTrigger", "lastCommand", "inferred", "lastDownlink", "alert"]);
     const counters = await this.counters(now);
     const eff = effectiveStatus(state, inferred, lastCommand, cfg, now);
     return {
@@ -147,6 +157,9 @@ export class GarageState {
       downlinksToday: counters.downlinks,
       pulsesToday: counters.pulses,
       pulseLimit: cfg.pulseLimit,
+      alertsEnabled: readAlertConfig(this.env).enabled,
+      alertsSnoozed: !!alert?.snoozedAt,
+      openSince: alert?.openSince ? new Date(alert.openSince).toISOString() : null,
       serverTime: new Date(now).toISOString(),
     };
   }
@@ -216,6 +229,109 @@ export class GarageState {
     const c = { ...(await this.counters(now)) };
     for (const [k, v] of Object.entries(add)) c[k] += v;
     await this.storage.put("counters", c);
+  }
+
+  // Cloudflare kaller denne når alarmen som runAlerts satte, går av.
+  async alarm() {
+    await this.runAlerts();
+  }
+
+  // Varselsjekkene kjøres én om gangen. Sending til Pushover venter på nettet, og da kan
+  // andre forespørsler slippe til. Uten køen kunne en eldre kjøring overskrive alarmen
+  // eller varseltilstanden som en nyere kjøring nettopp hadde satt.
+  runAlerts(mutate = null) {
+    const run = (this.alertQueue ?? Promise.resolve()).then(() => this.checkAlerts(mutate));
+    this.alertQueue = run.catch(() => {});
+    return run;
+  }
+
+  // Sjekker om noe skal varsles, setter alarm til neste sjekk, og sender.
+  // mutate(alert, status) kan endre tilstanden først (pause/slå på) og returnerer et svar.
+  async checkAlerts(mutate) {
+    const acfg = readAlertConfig(this.env);
+    if (!acfg.enabled) return null;
+    const now = Date.now();
+    const cfg = readConfig(this.env);
+    const { state, inferred, lastCommand, lastTrigger, alert } =
+      await this.load(["state", "inferred", "lastCommand", "lastTrigger", "alert"]);
+    const status = effectiveStatus(state, inferred, lastCommand, cfg, now).status;
+    const packets = [state?.statusAt, lastTrigger?.receivedAt].filter(Boolean).map(Date.parse);
+    const lastPacketAt = packets.length ? Math.max(...packets) : null;
+
+    const current = { ...(alert ?? {}) };
+    const answer = mutate ? mutate(current, status, now) : null;
+    const plan = planAlerts({ alert: current, status, lastPacketAt, now, cfg: acfg });
+
+    // Varsler som feilet tidligere og skal prøves igjen nå.
+    const retries = plan.alert.retry ?? [];
+    const due = retries.filter((r) => r.at <= now);
+    plan.alert.retry = retries.filter((r) => r.at > now);
+    const outgoing = [...plan.messages.map((msg) => ({ msg, tries: 0 })), ...due];
+
+    // Lagre og sett alarm FØR sending, så en treg sending ikke kan overskrive noe nyere.
+    await this.storage.put("alert", plan.alert);
+    await this.scheduleAlarm(plan.nextAt, plan.alert.retry);
+
+    const failed = [];
+    for (const item of outgoing) {
+      const ok = await this.notify(item.msg, acfg, Date.now(), item.tries + 1);
+      if (!ok && item.tries + 1 < ALERT_MAX_TRIES) {
+        failed.push({ msg: item.msg, tries: item.tries + 1, at: Date.now() + ALERT_RETRY_MS });
+      }
+    }
+    if (failed.length) {
+      const latest = (await this.storage.get("alert")) ?? {};
+      latest.retry = [...(latest.retry ?? []), ...failed];
+      await this.storage.put("alert", latest);
+      await this.scheduleAlarm(plan.nextAt, latest.retry);
+    }
+    return answer;
+  }
+
+  async scheduleAlarm(nextAt, retry = []) {
+    const times = [nextAt, ...retry.map((r) => r.at)].filter((t) => t != null);
+    if (times.length) await this.storage.setAlarm(Math.min(...times));
+    else await this.storage.deleteAlarm();
+  }
+
+  // Sender ett varsel. Returnerer true hvis Pushover tok imot det.
+  async notify(msg, acfg, now, attempt = 1) {
+    const body = pushoverMessage(msg, acfg, now);
+    if (!body) return true;
+    let result = "ok";
+    try {
+      const res = await fetch(acfg.pushoverUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "garasjeport-worker/1.0" },
+        body: new URLSearchParams(body).toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) result = `HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`;
+    } catch (err) {
+      result = String(err);
+    }
+    console.log(JSON.stringify({ ev: "alert", kind: msg.kind, attempt, result }));
+    await this.appendHistory({ t: new Date(now).toISOString(), type: "alert", kind: msg.kind, attempt, result });
+    return result === "ok";
+  }
+
+  // «Jeg er i garasjen» (snooze) og «Slå på igjen» (resume). Kjøres i varselkøen.
+  async alerts(action) {
+    if (!readAlertConfig(this.env).enabled) return reply({ error: "Varsler er ikke satt opp." }, 409);
+    if (action !== "snooze" && action !== "resume") return reply({ error: "Ukjent handling." }, 400);
+    const answer = await this.runAlerts((a, status, now) => {
+      const notClosed = NOT_CLOSED.includes(status) || (status === "unknown" && a.openSince);
+      if (!notClosed) return { closed: true };
+      a.openSince ??= now;
+      if (action === "snooze") a.snoozedAt = now;
+      else delete a.snoozedAt;
+      return { at: now };
+    });
+    if (!answer || answer.closed) {
+      return reply({ error: "Porten er lukket. Det er ingen varsler å pause.", code: "closed" }, 409);
+    }
+    await this.appendHistory({ t: new Date(answer.at).toISOString(), type: action });
+    return reply({ ok: true, alertsSnoozed: action === "snooze" });
   }
 
   async appendHistory(entry) {

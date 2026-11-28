@@ -4,3 +4,7 @@ TTN_API_KEY=lokal-test-ikke-ekte
 WEBHOOK_SECRET=lokal-webhook-hemmelighet
 APP_TOKEN=lokal-app-token
 ALLOWED_ORIGIN=http://localhost:8080
+# Varsler (valgfritt lokalt). Uten PUSHOVER_TOKEN og PUSHOVER_USER er varsler av.
+# PUSHOVER_TOKEN=...
+# PUSHOVER_USER=...
+# ALERT_ACTION_KEY=lokal-pause-nokkel
