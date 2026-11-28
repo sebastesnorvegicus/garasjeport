@@ -212,7 +212,9 @@
       text.textContent = h.type === "command"
         ? `Kommando: ${ACTION_LABELS[h.action] || h.action} (status før: ${LABELS[h.statusBefore] || h.statusBefore})`
         : h.type === "alert"
-          ? `Varsel sendt: ${ALERT_LABELS[h.kind] || h.kind}${h.result && h.result !== "ok" ? ` (feilet: ${h.result})` : ""}`
+          ? (h.result && h.result !== "ok"
+            ? `Varsel feilet (forsøk ${h.attempt || 1}): ${ALERT_LABELS[h.kind] || h.kind} (${h.result})`
+            : `Varsel sendt: ${ALERT_LABELS[h.kind] || h.kind}`)
           : h.type === "snooze" ? "Varsler pauset («Jeg er i garasjen»)"
             : h.type === "resume" ? "Varsler slått på igjen"
               : `Status: ${LABELS[h.status] || h.status}`;
@@ -347,6 +349,7 @@
       busy = false;
     }
     await refresh();
+    loadHistory();
   });
 
   document.addEventListener("visibilitychange", () => {

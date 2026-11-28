@@ -248,7 +248,7 @@ export function osloClock(t) {
   return new Intl.DateTimeFormat("nb-NO", { timeZone: "Europe/Oslo", hour: "2-digit", minute: "2-digit" }).format(new Date(t));
 }
 
-const NOT_CLOSED = [STATUS.OPEN, STATUS.MOVING, STATUS.OPENING, STATUS.CLOSING, STATUS.ERROR];
+export const NOT_CLOSED = [STATUS.OPEN, STATUS.MOVING, STATUS.OPENING, STATUS.CLOSING, STATUS.ERROR];
 
 // Bestemmer hvilke varsler som skal sendes nå, og når neste sjekk må skje.
 // alert = { openSince, firstAt, reminderAt, eveningAt, snoozedAt, staleAt, lastStatus } (ms)
@@ -305,7 +305,10 @@ export function planAlerts({ alert, status, lastPacketAt, now, cfg }) {
   // Neste tidspunkt noe kan bli aktuelt.
   const next = [];
   if (lastPacketAt != null && !a.staleAt) next.push(lastPacketAt + cfg.staleMs);
-  if (a.openSince) {
+  // Bare mens porten faktisk melder «ikke lukket». Ved ukjent status venter vi på neste
+  // melding fra noden (som kjører planleggingen på nytt), ellers ville en passert frist
+  // gi ny alarm hvert sekund.
+  if (a.openSince && NOT_CLOSED.includes(status)) {
     if (!a.snoozedAt && !a.firstAt) next.push(a.openSince + cfg.openMs);
     if (!a.snoozedAt && a.firstAt && !a.reminderAt) next.push(a.firstAt + cfg.reminderMs);
     if (cfg.evening && !a.eveningAt) {

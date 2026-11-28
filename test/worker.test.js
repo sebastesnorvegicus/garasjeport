@@ -412,6 +412,7 @@ test("Pushover: åpen port varsles via alarmen, pausesiden virker, og lukket gir
   env.ALERT_ACTION_KEY = "pause-key";
   env.WORKER_URL = W;
   env.APP_URL = "https://dag.github.io/garasjeport/";
+  env.ALERT_EVENING = ""; // kveldsvarselet testes i alerts.test.js; her ville klokka avgjort utfallet
   const sent = () => downlinkCalls
     .filter((c) => c.url === "https://api.pushover.net/1/messages.json")
     .map((c) => Object.fromEntries(new URLSearchParams(c.init.body)));
@@ -497,4 +498,51 @@ test("uten Pushover-nøkler sendes ingen varsler og ingen alarm settes", async (
   assert.equal(env.GARAGE_DO.storage.alarm, null);
   const s = await (await worker.fetch(api("/api/status"), env)).json();
   assert.equal(s.alertsEnabled, false);
+});
+
+test("Pushover-feil: varselet prøves igjen etter 2 min til det går gjennom", async () => {
+  env.PUSHOVER_TOKEN = "app-tok";
+  env.PUSHOVER_USER = "user-key";
+  env.ALERT_EVENING = "";
+  let pushoverUp = false;
+  const attempts = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === "https://api.pushover.net/1/messages.json") {
+      attempts.push(Date.now());
+      return new Response("{}", { status: pushoverUp ? 200 : 503 });
+    }
+    return new Response("{}", { status: 200 });
+  };
+  const t = Date.now();
+  await worker.fetch(uplinkRequest(statusPacket("H", "L"), { receivedAt: new Date(t).toISOString() }), env);
+  const storage = env.GARAGE_DO.storage;
+
+  let captured;
+  const orig = GarageState.prototype.fetch;
+  GarageState.prototype.fetch = function (req) { captured = this; return orig.call(this, req); };
+  await worker.fetch(api("/api/status"), env);
+  GarageState.prototype.fetch = orig;
+
+  const realNow = Date.now;
+  try {
+    Date.now = () => t + 16 * 60_000;
+    await captured.alarm();
+    assert.equal(attempts.length, 1);
+    assert.equal(storage.alarm, t + 18 * 60_000); // nytt forsøk om 2 min
+
+    Date.now = () => t + 18 * 60_000;
+    await captured.alarm();
+    assert.equal(attempts.length, 2);
+
+    pushoverUp = true;
+    Date.now = () => t + 20 * 60_000;
+    await captured.alarm();
+    assert.equal(attempts.length, 3);
+    const alert = await storage.get("alert");
+    assert.deepEqual(alert.retry, []);
+    // Neste alarm er stillhets-sjekken (ingen nye pakker siden t), før påminnelsen ved t+76
+    assert.equal(storage.alarm, t + 60 * 60_000);
+  } finally {
+    Date.now = realNow;
+  }
 });

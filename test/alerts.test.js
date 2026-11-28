@@ -89,6 +89,25 @@ test("stille node: ett varsel etter 60 min, og beskjed når kontakten er tilbake
   assert.deepEqual(step(130, "closed", 130).messages.map((x) => x.kind), ["contact"]);
 });
 
+test("åpen port som slutter å melde gir ikke alarm hvert sekund", () => {
+  // Åpen, varsel sendt, så stille node: status blir ukjent.
+  let alert = null;
+  const at = (m) => t0 + m * MIN;
+  const step = (m, status, last) => {
+    const r = planAlerts({ alert, status, lastPacketAt: at(last), now: at(m), cfg });
+    alert = r.alert;
+    return r;
+  };
+  step(0, "open", 0);
+  step(16, "open", 10);
+  const r = step(200, "unknown", 10); // påminnelsen hadde frist ved 76
+  assert.deepEqual(r.messages.map((x) => x.kind), ["stale"]);
+  assert.equal(r.nextAt, null);
+  // Kontakten tilbake, fortsatt åpen: påminnelsen kommer da
+  const back = step(201, "open", 201);
+  assert.deepEqual(back.messages.map((x) => x.kind), ["contact", "reminder"]);
+});
+
 test("neste alarm settes til første tidspunkt noe kan skje", () => {
   const r = planAlerts({ alert: null, status: "open", lastPacketAt: t0, now: t0, cfg });
   assert.equal(r.nextAt, t0 + 15 * MIN);

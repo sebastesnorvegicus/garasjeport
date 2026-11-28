@@ -289,7 +289,7 @@ input {
 }
 
 /* «Jeg er i garasjen»: pause varsler til porten er lukket */
-.alerts {
+.alerts:not([hidden]) {
   display: flex;
   align-items: center;
   justify-content: space-between;
